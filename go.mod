@@ -6,7 +6,7 @@ require (
 	cloud.google.com/go/storage v1.71.1
 	github.com/conduitio/conduit-commons v0.14.0
 	github.com/conduitio/conduit-connector-sdk v0.18.1
-	github.com/conduitio/conduit-objectstore v0.0.0-20261209041749-ad21a4f7bf0f
+	github.com/conduitio/conduit-objectstore v0.0.0-20261209042258-6896e9299785
 	google.golang.org/api v0.317.0
 )
 
