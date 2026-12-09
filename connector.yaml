@@ -1,0 +1,284 @@
+version: "1.0"
+specification:
+  name: gcs
+  summary: A Google Cloud Storage destination plugin for Conduit.
+  description: |-
+    **Status: beta, emulator-tested.** CI runs against fake-gcs-server only; no real
+    GCS account has run the suite yet. The `store.*` checks below and the
+    conditional create are verified against the emulator's behaviour, not the
+    service's.
+
+    The GCS destination writes records to a Cloud Storage bucket as `json`,
+    `bytearray` or `parquet` objects, one object per batch (per directory and
+    schema), under `prefix`. It is a member of the Conduit object-storage family
+    (S3, GCS, Azure Blob): same formats, partitioners and object naming.
+
+    ## Delivery semantics
+
+    At-least-once. A batch is acknowledged only after every object of it is
+    stored: an object is stored when the upload is finalized with the
+    precondition "does not exist", so an object is never overwritten. A crash
+    between the upload and the acknowledgement redelivers the batch under new
+    object names: a duplicate, never a loss (`_conduit_position` is the dedupe
+    key of the typed Parquet layout). Records are written in order within a
+    directory and schema; there is no ordering across objects.
+
+    ## Credentials
+
+    Explicit only: `credentialsJSON`, the content of a service account key. A file
+    path, `external_account`, `authorized_user`, Application Default Credentials,
+    the metadata server, the `STORAGE_EMULATOR_HOST` variable and the client-certificate
+    variables (`GOOGLE_API_USE_CLIENT_CERTIFICATE`, `GOOGLE_API_CERTIFICATE_CONFIG`) are refused with
+    `gcs.config.ambient_credentials_unsupported`. `endpoint` without credentials
+    is for emulators.
+
+    ## Safety checks at start
+
+    The connector keeps no state, so `Open` shows the bucket safe or refuses:
+
+    * the bucket exists (`gcs.destination.bucket_missing`); it is never created;
+    * it has no hierarchical namespace (`gcs.config.hns_unsupported`);
+    * deletion is recoverable: versioning, soft delete or a retention policy
+      (`gcs.config.bucket_unprotected`, `gcs.config.bucket_unverifiable`;
+      opt-in `allowUnprotectedBucket`);
+    * it is the bucket the pipeline wrote to: set `store.createPin: true` on the
+      first run, copy the logged value to `store.expectedPin`, remove `createPin`
+      (`gcs.config.store_unpinned`, `gcs.destination.bucket_replaced`,
+      `gcs.destination.store_restored_suspected`; opt-in `store.allowUnpinned`).
+
+    Known limit, accepted for the beta and a blocker for general availability:
+    a purge of object versions or a deletion past the retention window, and a
+    restore that keeps the pin object's identity, are not detected, and records
+    acknowledged earlier can be lost without an error.
+
+    ## Typed Parquet
+
+    `format: parquet` with `format.parquet.layout: typed` writes the record's After
+    fields as typed columns from the record's Avro schema, plus `_conduit_op`,
+    `_conduit_ts`, `_conduit_position`, `_conduit_writer`, `_conduit_seq`,
+    `_conduit_row`, `_conduit_written_at` (and `_conduit_before` with
+    `format.parquet.includeBefore`). Every payload column is optional; a delete is
+    a row of nulls with `_conduit_op = delete`. A record without a schema, a
+    value that does not fit its type, a field the schema lacks, unions other than
+    `[null, T]` and recursive types fail with `gcs.destination.schema_missing`,
+    `schema_violation` or `schema_unsupported`. Nothing is coerced.
+  version: v0.1.0
+  author: Meroxa, Inc.
+  destination:
+    parameters:
+      - name: bucket
+        description: 'The GCS bucket. It must exist: the connector never creates it.'
+        type: string
+        default: ""
+        validations:
+          - type: required
+            value: ""
+      - name: format
+        description: |-
+          The object format: json (one OpenCDC-shaped JSON object per line),
+          bytearray (the payload bytes followed by format.bytearray.separator) or
+          parquet.
+        type: string
+        default: ""
+        validations:
+          - type: required
+            value: ""
+          - type: inclusion
+            value: parquet,json,bytearray
+      - name: allowUnprotectedBucket
+        description: |-
+          Run on a bucket without versioning, soft delete or retention, or whose
+          protection cannot be read. A delete or overwrite of acknowledged objects
+          is then not recoverable. Logs a warning on every start.
+        type: bool
+        default: ""
+        validations: []
+      - name: compression
+        description: |-
+          Compression: none or gzip for json and bytearray; none, gzip, snappy or
+          zstd for parquet. Empty is the format's default.
+        type: string
+        default: ""
+        validations: []
+      - name: credentialsJSON
+        description: |-
+          The service account key (the JSON file's content). Only a key whose
+          type is service_account is accepted. A credentials file path, an
+          external_account or authorized_user configuration, Application Default
+          Credentials and the metadata server are refused: they are ambient, and a
+          pipeline author must not act as the Conduit host.
+        type: string
+        default: ""
+        validations: []
+      - name: endpoint
+        description: |-
+          A custom endpoint, for fake-gcs-server or a private endpoint, for
+          example http://localhost:4443/storage/v1/. Without credentialsJSON the
+          requests are unauthenticated, which only an emulator accepts.
+        type: string
+        default: ""
+        validations: []
+      - name: file.maxBytes
+        description: |-
+          Rolls an object over at this many uncompressed bytes. 0 selects the
+          format's default (128 MiB parquet, 64 MiB otherwise). Refused above the
+          store's bound of 256 MiB.
+        type: int
+        default: ""
+        validations: []
+      - name: file.maxRecords
+        description: Rolls an object over at this many records. 0 means no bound.
+        type: int
+        default: ""
+        validations: []
+      - name: format.bytearray.extension
+        description: File extension of bytearray objects.
+        type: string
+        default: .bin
+        validations: []
+      - name: format.bytearray.separator
+        description: |-
+          Written after every record by format bytearray; \n, \r, \t and \\ are
+          resolved.
+        type: string
+        default: \n
+        validations: []
+      - name: format.parquet.includeBefore
+        description: Adds the _conduit_before struct column to the typed layout.
+        type: bool
+        default: ""
+        validations: []
+      - name: format.parquet.layout
+        description: |-
+          Parquet layout: "opencdc" (operation, position, payload, key, metadata
+          as strings) or "typed" (the record's schema as typed columns plus the
+          _conduit_* row columns; every record needs a schema).
+        type: string
+        default: opencdc
+        validations:
+          - type: inclusion
+            value: opencdc,typed
+      - name: partitioner
+        description: |-
+          The directory layout under the prefix: none, default, field, time,
+          hourly or daily. See the S3 connector's documentation; the layouts are
+          the same.
+        type: string
+        default: none
+        validations:
+          - type: inclusion
+            value: none,default,field,time,hourly,daily
+      - name: partitioner.duration
+        description: ""
+        type: duration
+        default: ""
+        validations: []
+      - name: partitioner.fields
+        description: ""
+        type: string
+        default: ""
+        validations: []
+      - name: partitioner.pathFormat
+        description: ""
+        type: string
+        default: ""
+        validations: []
+      - name: partitioner.timestampExtractor
+        description: ""
+        type: string
+        default: record
+        validations:
+          - type: inclusion
+            value: record,recordField,wallclock
+      - name: partitioner.timestampField
+        description: ""
+        type: string
+        default: ""
+        validations: []
+      - name: partitioner.timezone
+        description: ""
+        type: string
+        default: UTC
+        validations: []
+      - name: prefix
+        description: Key prefix of every object, without leading or trailing slash.
+        type: string
+        default: ""
+        validations: []
+      - name: store.allowUnpinned
+        description: |-
+          Run without a pin. A bucket that was deleted and recreated, or restored,
+          is then written to as if nothing happened. Logs a warning on every start.
+        type: bool
+        default: ""
+        validations: []
+      - name: store.createPin
+        description: |-
+          First run only: create the pin object <prefix>/_conduit/pin (never
+          overwritten) and log the value to put in store.expectedPin.
+        type: bool
+        default: ""
+        validations: []
+      - name: store.expectedPin
+        description: |-
+          The pin of the bucket this pipeline wrote to, "<uuid>.<generation>",
+          printed by the first run with store.createPin. A recreated bucket and a
+          copy-based restore fail Open when it does not match.
+        type: string
+        default: ""
+        validations: []
+      - name: sdk.batch.delay
+        description: Maximum delay before an incomplete batch is written to the destination.
+        type: duration
+        default: 1s
+        validations: []
+      - name: sdk.batch.size
+        description: Maximum size of batch before it gets written to the destination.
+        type: int
+        default: "1000"
+        validations:
+          - type: greater-than
+            value: "-1"
+      - name: sdk.rate.burst
+        description: |-
+          Allow bursts of at most X records (0 or less means that bursts are not
+          limited). Only takes effect if a rate limit per second is set. Note that
+          if `sdk.batch.size` is bigger than `sdk.rate.burst`, the effective batch
+          size will be equal to `sdk.rate.burst`.
+        type: int
+        default: "0"
+        validations:
+          - type: greater-than
+            value: "-1"
+      - name: sdk.rate.perSecond
+        description: Maximum number of records written per second (0 means no rate limit).
+        type: float
+        default: "0"
+        validations:
+          - type: greater-than
+            value: "-1"
+      - name: sdk.record.format
+        description: |-
+          The format of the output record. See the Conduit documentation for a full
+          list of supported formats (https://conduitdata.io/docs/using/connectors/configuration-parameters/output-format).
+        type: string
+        default: opencdc/json
+        validations: []
+      - name: sdk.record.format.options
+        description: |-
+          Options to configure the chosen output record format. Options are normally
+          key=value pairs separated with comma (e.g. opt1=val2,opt2=val2), except
+          for the `template` record format, where options are a Go template.
+        type: string
+        default: ""
+        validations: []
+      - name: sdk.schema.extract.key.enabled
+        description: Whether to extract and decode the record key with a schema.
+        type: bool
+        default: "true"
+        validations: []
+      - name: sdk.schema.extract.payload.enabled
+        description: Whether to extract and decode the record payload with a schema.
+        type: bool
+        default: "true"
+        validations: []
