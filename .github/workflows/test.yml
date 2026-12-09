@@ -1,0 +1,29 @@
+name: test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: 'go.mod'
+      - name: Start fake-gcs-server
+        run: |
+          docker run -d --name fakegcs -p 4443:4443 fsouza/fake-gcs-server:1.52.2 -backend memory -scheme http -port 4443 -public-host localhost:4443 -external-url http://localhost:4443
+          for i in $(seq 1 30); do curl -sf localhost:4443/storage/v1/b >/dev/null && break; sleep 1; done
+          echo "OBJECTSTORE_GCS_ENDPOINT=http://localhost:4443/storage/v1/" >> "$GITHUB_ENV"
+      - name: Test (race detector, emulator)
+        run: make test GOTEST_FLAGS="-count=1"
+      - name: go.mod is tidy
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum
