@@ -17,4 +17,4 @@ package gcs
 // Keeps the dependencies of the connector spec generator in go.mod and go.sum:
 // "make generate" runs "conn-sdk-cli specgen", which builds a small program
 // that imports the specgen package.
-import _ "github.com/conduitio/conduit-connector-sdk/conn-sdk-cli/specgen"
+import _ "github.com/conduitio/conduit-connector-sdk/conn-sdk-cli/specgen" // blank import: keeps the spec generator's modules in go.mod
