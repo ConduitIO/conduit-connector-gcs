@@ -17,8 +17,6 @@ package destination
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -32,6 +30,19 @@ import (
 
 // Family names the connector in error codes: "gcs.destination.key_exists".
 const Family = "gcs"
+
+// Stable codes of the validation errors of this connector, "gcs.config.<code>".
+const (
+	codeInvalidFormat    codes.Code = "invalid_format"
+	codeInvalidEndpoint  codes.Code = "invalid_endpoint"
+	codeInvalidPrefix    codes.Code = "invalid_prefix"
+	codeInvalidFileLimit codes.Code = "invalid_file_limit"
+	codePinSettings      codes.Code = "pin_settings_conflict"
+)
+
+func configErr(c codes.Code, format string, args ...any) error {
+	return codes.NewConfig(Family, c, format, args...)
+}
 
 // Config is the destination configuration.
 type Config struct {
@@ -123,11 +134,11 @@ func (c *Config) PartitionerConfig() partitioner.Config {
 func (c *Config) Encoder() (format.Encoder, error) {
 	e, err := format.NewEncoder(c.Format, c.BytearraySeparator, c.BytearrayExtension, format.Compression(c.Compression))
 	if err != nil {
-		return format.Encoder{}, err
+		return format.Encoder{}, configErr(codeInvalidFormat, "%v", err)
 	}
 	e.Family = Family
 	if c.ParquetLayout == string(format.LayoutTyped) && c.Format != format.Parquet {
-		return format.Encoder{}, fmt.Errorf("format.parquet.layout: typed needs format parquet, got %s", c.Format)
+		return format.Encoder{}, configErr(codeInvalidFormat, "format.parquet.layout: typed needs format parquet, got %s; set format: parquet or layout: opencdc", c.Format)
 	}
 	return e, nil
 }
@@ -144,16 +155,16 @@ func (c *Config) Validate(ctx context.Context) error {
 		return err
 	}
 	if c.FileMaxBytes < 0 || c.FileMaxRecords < 0 {
-		return errors.New("file.maxBytes and file.maxRecords must not be negative")
+		return configErr(codeInvalidFileLimit, "file.maxBytes and file.maxRecords must not be negative")
 	}
 	if c.FileMaxBytes > gocloudstore.DefaultMaxObjectBytes {
-		return fmt.Errorf("file.maxBytes: %d is above the store's bound of %d", c.FileMaxBytes, gocloudstore.DefaultMaxObjectBytes)
+		return configErr(codeInvalidFileLimit, "file.maxBytes: %d is above the store's bound of %d; lower it", c.FileMaxBytes, gocloudstore.DefaultMaxObjectBytes)
 	}
 	if strings.HasPrefix(c.Prefix, "/") || strings.HasSuffix(c.Prefix, "/") {
-		return errors.New("prefix: must not start or end with a slash")
+		return configErr(codeInvalidPrefix, "prefix: must not start or end with a slash; for example conduit/out")
 	}
 	if c.StoreCreatePin && c.StoreExpectedPin != "" {
-		return errors.New("store.createPin and store.expectedPin are exclusive: createPin is for the first run only")
+		return configErr(codePinSettings, "store.createPin and store.expectedPin are exclusive: createPin is for the first run only; remove it once store.expectedPin is set")
 	}
 	if err := validateEndpoint(c.Endpoint); err != nil {
 		return err
@@ -167,10 +178,10 @@ func validateEndpoint(ep string) error {
 	}
 	u, err := url.Parse(ep)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return errors.New("endpoint: must be an http or https URL")
+		return configErr(codeInvalidEndpoint, "endpoint: must be an http or https URL, for example http://localhost:4443/storage/v1/")
 	}
 	if u.User != nil {
-		return errors.New("endpoint: must not contain user info; use credentialsJSON")
+		return configErr(codeInvalidEndpoint, "endpoint: must not contain user info; put the service account key in credentialsJSON")
 	}
 	return nil
 }

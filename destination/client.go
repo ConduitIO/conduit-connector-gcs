@@ -16,7 +16,6 @@ package destination
 
 import (
 	"context"
-	"errors"
 	"os"
 
 	"cloud.google.com/go/storage"
@@ -29,6 +28,13 @@ import (
 // environment says.
 const envEmulatorHost = "STORAGE_EMULATOR_HOST"
 
+const codeClientError codes.Code = "client_error"
+
+// ambientClientCertVars are read by the Google auth transport and make it
+// present a client certificate (mTLS) taken from the host: ambient
+// configuration, refused like the endpoint override.
+var ambientClientCertVars = []string{"GOOGLE_API_USE_CLIENT_CERTIFICATE", "GOOGLE_API_CERTIFICATE_CONFIG", "CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"}
+
 // clientOptions returns the options of the storage client, built from the
 // configuration alone. getenv is os.Getenv outside tests.
 //
@@ -40,6 +46,11 @@ func clientOptions(cfg *Config, getenv func(string) string) ([]option.ClientOpti
 	if getenv(envEmulatorHost) != "" {
 		return nil, codes.NewConfig(Family, codes.AmbientCredentialsUnsupported,
 			"%s is set in the environment and would redirect every request; unset it and use the endpoint setting", envEmulatorHost)
+	}
+	// guard: refuse-ambient-client-cert tests=^TestClientOptions_RefusesAmbientClientCertificate$
+	if v := ambientClientCertVar(getenv); v != "" {
+		return nil, codes.NewConfig(Family, codes.AmbientCredentialsUnsupported,
+			"%s is set in the environment and would make the client present a certificate taken from the host (mTLS); unset it. The connector uses explicit configuration only", v)
 	}
 	// guard: refuse-ambient-credentials tests=^TestClientOptions_RefusesAmbientCredentials$
 	if cfg.CredentialsJSON == "" && cfg.Endpoint == "" {
@@ -61,6 +72,17 @@ func clientOptions(cfg *Config, getenv func(string) string) ([]option.ClientOpti
 	return opts, nil
 }
 
+// ambientClientCertVar returns the name of an environment variable that turns
+// on a host-supplied client certificate, or "".
+func ambientClientCertVar(getenv func(string) string) string {
+	for _, v := range ambientClientCertVars {
+		if val := getenv(v); val != "" && val != "false" {
+			return v
+		}
+	}
+	return ""
+}
+
 func newClient(ctx context.Context, cfg *Config) (*storage.Client, error) {
 	opts, err := clientOptions(cfg, os.Getenv)
 	if err != nil {
@@ -68,7 +90,7 @@ func newClient(ctx context.Context, cfg *Config) (*storage.Client, error) {
 	}
 	c, err := storage.NewClient(ctx, opts...)
 	if err != nil {
-		return nil, errors.New("could not create the GCS client: " + redact(err.Error(), cfg.CredentialsJSON))
+		return nil, codes.NewConfig(Family, codeClientError, "could not create the GCS client: %s", redact(err.Error(), cfg.CredentialsJSON))
 	}
 	return c, nil
 }

@@ -1,2 +1,3 @@
+refuse-ambient-client-cert
 refuse-ambient-credentials
 refuse-ambient-endpoint

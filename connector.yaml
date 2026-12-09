@@ -27,7 +27,8 @@ specification:
 
     Explicit only: `credentialsJSON`, the content of a service account key. A file
     path, `external_account`, `authorized_user`, Application Default Credentials,
-    the metadata server and the `STORAGE_EMULATOR_HOST` variable are refused with
+    the metadata server, the `STORAGE_EMULATOR_HOST` variable and the client-certificate
+    variables (`GOOGLE_API_USE_CLIENT_CERTIFICATE`, `GOOGLE_API_CERTIFICATE_CONFIG`) are refused with
     `gcs.config.ambient_credentials_unsupported`. `endpoint` without credentials
     is for emulators.
 

@@ -107,3 +107,51 @@ func TestRedact(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestClientOptions_RefusesAmbientClientCertificate(t *testing.T) {
+	for _, v := range ambientClientCertVars {
+		_, err := clientOptions(&Config{CredentialsJSON: `{"type":"service_account"}`}, func(k string) string {
+			if k == v {
+				return "true"
+			}
+			return ""
+		})
+		if !codes.Is(err, codes.AmbientCredentialsUnsupported) || !strings.Contains(err.Error(), v) {
+			t.Fatalf("%s: err = %v", v, err)
+		}
+	}
+	// "false" is the documented way to say no certificate.
+	if _, err := clientOptions(&Config{CredentialsJSON: `{"type":"service_account"}`}, func(k string) string {
+		if k == "GOOGLE_API_USE_CLIENT_CERTIFICATE" {
+			return "false"
+		}
+		return ""
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestValidationErrorsCarryStableCodes(t *testing.T) {
+	base := Config{Bucket: "b", Format: "json", Partitioner: "none", PartitionerTimezone: "UTC", PartitionerTimestampExtractor: "record", ParquetLayout: "opencdc", Endpoint: "http://localhost:4443/storage/v1/"}
+	for name, tc := range map[string]struct {
+		mut  func(*Config)
+		code codes.Code
+	}{
+		"typed needs parquet": {func(c *Config) { c.ParquetLayout = "typed" }, codeInvalidFormat},
+		"prefix":              {func(c *Config) { c.Prefix = "/a" }, codeInvalidPrefix},
+		"pin settings":        {func(c *Config) { c.StoreCreatePin, c.StoreExpectedPin = true, "x.y" }, codePinSettings},
+		"endpoint":            {func(c *Config) { c.Endpoint = "ftp://h" }, codeInvalidEndpoint},
+		"endpoint user":       {func(c *Config) { c.Endpoint = "http://u:p@h/" }, codeInvalidEndpoint},
+		"file limit":          {func(c *Config) { c.FileMaxRecords = -1 }, codeInvalidFileLimit},
+		"credentials":         {func(c *Config) { c.CredentialsJSON = `{"type":"authorized_user"}` }, codes.AmbientCredentialsUnsupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := base
+			tc.mut(&c)
+			err := c.Validate(context.Background())
+			if !codes.Is(err, tc.code) || !strings.HasPrefix(err.Error(), "gcs.config.") {
+				t.Fatalf("err = %v, want gcs.config.%s", err, tc.code)
+			}
+		})
+	}
+}
