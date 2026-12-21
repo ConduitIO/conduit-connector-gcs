@@ -5,7 +5,7 @@ go 1.26.11
 require (
 	cloud.google.com/go/storage v1.71.1
 	github.com/conduitio/conduit-commons v0.14.0
-	github.com/conduitio/conduit-connector-sdk v0.18.4
+	github.com/conduitio/conduit-connector-sdk v0.18.5
 	github.com/conduitio/conduit-objectstore v0.1.0
 	google.golang.org/api v0.317.0
 )
